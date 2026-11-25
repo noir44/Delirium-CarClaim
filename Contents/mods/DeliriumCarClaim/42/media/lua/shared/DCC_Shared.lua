@@ -36,8 +36,13 @@ M.MAX_ALLOWED = 30
 --   cars = { [uid] = { owner = login (personal) | nil, hall = id (organization) | nil,
 --                      by = who claimed, allowed = { [login] = true },
 --                      name = vehicle script name, x, y, z = last seen position,
---                      wg = true while imported from VehicleClaimWG and not yet seen } },
+--                      wg = true while imported from VehicleClaimWG and not yet seen,
+--                      at = os.time() of the claim (absent on imported ones) } },
 --   imported = true once the VehicleClaimWG list has been read,
+--   slots = { [login] = { paid = extra places bought, owed = how many of them
+--                         went unpaid at the last billing, owedPrice = their price } },
+--   feeHall = organization (Delirium Economy) the places are paid to,
+--   lastMonth = year * 12 + month of the last billing (game time),
 -- }
 function M.getState()
 	return ModData.get(M.STATE_KEY)
@@ -119,6 +124,58 @@ end
 
 function M.inactivityDays()
 	return sandbox("InactivityDays", 14)
+end
+
+-- Extra personal places over MaxCars, paid every game month to the treasury
+-- of the organization the admin chose (feeHall).
+function M.slotPrice()
+	return math.max(0, DelShops.round(sandbox("SlotPrice", 10)))
+end
+
+function M.maxSlots()
+	return math.max(0, math.floor(sandbox("MaxSlots", 3)))
+end
+
+-- A player's places (read-only; a fresh empty record when there is none).
+function M.slotsOf(state, username)
+	local all = state and state.slots
+	local record = type(all) == "table" and all[username]
+	if type(record) ~= "table" then return { paid = 0, owed = 0 } end
+	return record
+end
+
+-- How many personal cars a player may hold: free places plus bought ones.
+function M.limitOf(state, username)
+	return M.maxCars() + (M.slotsOf(state, username).paid or 0)
+end
+
+-- Places left unpaid at the last billing: no new claims until paid.
+function M.inDebt(state, username)
+	return (M.slotsOf(state, username).owed or 0) > 0
+end
+
+function M.debtOf(state, username)
+	local record = M.slotsOf(state, username)
+	return DelShops.round((record.owed or 0) * (record.owedPrice or 0))
+end
+
+-- The organization places are paid to: id, hall (nil when not set or gone).
+function M.feeHall(state)
+	local id = state and state.feeHall
+	if not id then return nil, nil end
+	local hall = DelEcon.getHall(DelEcon.getState(), id)
+	if not hall then return nil, nil end
+	return id, hall
+end
+
+-- Selling places needs the organization and the Economy function that moves
+-- money from a player's account to a treasury (DelEcon.accountToHall, server
+-- only: the server puts feeApi in the state for clients).
+function M.slotsOnSale(state)
+	if M.maxSlots() <= 0 then return false end
+	if M.slotPrice() <= 0 then return true end
+	local api = DelEcon.accountToHall ~= nil or (state ~= nil and state.feeApi == true)
+	return api and M.feeHall(state) ~= nil
 end
 
 -- ---------------------------------------------------------------------------

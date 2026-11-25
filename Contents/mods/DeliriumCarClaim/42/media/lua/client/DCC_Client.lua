@@ -161,6 +161,17 @@ function M.confirmRelease(player, uid, entry)
 	modal:addToUIManager()
 end
 
+-- Yes/No, then a command without arguments (paid places).
+local function onCommandConfirm(target, button, command)
+	if button.internal == "YES" then M.send(command, {}) end
+end
+
+function M.confirmCommand(player, text, command)
+	local modal = ISModalDialog:new(0, 0, 380, 150, text, true, nil, onCommandConfirm, player:getPlayerNum(), command)
+	modal:initialise()
+	modal:addToUIManager()
+end
+
 function M.deny(player, uid, name)
 	M.send("deny", { uid = uid, name = name })
 end
@@ -200,9 +211,10 @@ end
 local function addFreeOptions(player, context, vehicle)
 	if M.isWreck(vehicle) then return end
 	local state = M.getState()
-	local count, limit = M.countOwner(state, player:getUsername()), M.maxCars()
+	local username = player:getUsername()
+	local count, limit = M.countOwner(state, username), M.limitOf(state, username)
 	local option = context:addOption(getText("IGUI_DelCarClaim_Claim", count, limit), player, onClaim, vehicle, nil)
-	if count >= limit then option.notAvailable = true end
+	if count >= limit or M.inDebt(state, username) then option.notAvailable = true end
 
 	local halls = M.claimableHalls(player)
 	if #halls == 0 then return end
@@ -265,7 +277,9 @@ local function onFillWorldObjectContextMenu(playerNum, context, worldobjects, te
 	local player = getSpecificPlayer(playerNum)
 	if not player then return end
 	local state = M.getState()
-	if M.countOwner(state, player:getUsername()) > 0 then
+	-- Also with bought places and no car: they are given back from that window.
+	local username = player:getUsername()
+	if M.countOwner(state, username) > 0 or (M.slotsOf(state, username).paid or 0) > 0 then
 		context:addOption(getText("IGUI_DelCarClaim_MyCars"), player, onOpenList, "mine", nil)
 	end
 	if M.isAdmin(player) then

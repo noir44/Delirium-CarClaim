@@ -5,5 +5,9 @@
 	"Sandbox_DelCarClaim_OrgMaxCars": "Vehicles per organization",
 	"Sandbox_DelCarClaim_OrgMaxCars_tooltip": "How many vehicles the head of an organization (Delirium Economy) can claim for it. Its head and staff can use them.",
 	"Sandbox_DelCarClaim_InactivityDays": "Days without logging in",
-	"Sandbox_DelCarClaim_InactivityDays_tooltip": "A personal claim ends when its owner has not logged in for this many real days; an organization claim, when neither its head nor any of its staff has. Using the vehicle does not matter. 0: claims never end."
+	"Sandbox_DelCarClaim_InactivityDays_tooltip": "A personal claim ends when its owner has not logged in for this many real days; an organization claim, when neither its head nor any of its staff has. Using the vehicle does not matter. 0: claims never end.",
+	"Sandbox_DelCarClaim_MaxSlots": "Paid places per player",
+	"Sandbox_DelCarClaim_MaxSlots_tooltip": "How many places a player may buy over the free ones (MaxCars). 0: places are not sold.",
+	"Sandbox_DelCarClaim_SlotPrice": "Price of a paid place",
+	"Sandbox_DelCarClaim_SlotPrice_tooltip": "Per game month, from the player's account to the treasury of the organization the admin picks in All vehicle claims. Unpaid: a debt and no new claims; still unpaid at the next month, the places are lost. 0: places are free."
 }

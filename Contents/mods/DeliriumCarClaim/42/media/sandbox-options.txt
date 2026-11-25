@@ -32,3 +32,25 @@ option DelCarClaim.InactivityDays
 	page = DelCarClaim,
 	translation = DelCarClaim_InactivityDays,
 }
+
+option DelCarClaim.MaxSlots
+{
+	type = integer,
+	min = 0,
+	max = 100,
+	default = 3,
+
+	page = DelCarClaim,
+	translation = DelCarClaim_MaxSlots,
+}
+
+option DelCarClaim.SlotPrice
+{
+	type = double,
+	min = 0,
+	max = 1000000,
+	default = 10,
+
+	page = DelCarClaim,
+	translation = DelCarClaim_SlotPrice,
+}

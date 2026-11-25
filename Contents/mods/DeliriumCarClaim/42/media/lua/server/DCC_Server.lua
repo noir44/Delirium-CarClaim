@@ -309,6 +309,10 @@ end
 local function onInitGlobalModData()
 	local s = state()
 	importOld(s)
+	-- Clients cannot see server functions: tell them whether places can be
+	-- paid for (Economy builds before accountToHall cannot).
+	s.feeApi = DelEcon.accountToHall ~= nil
+	if not s.feeApi then log("Delirium Economy has no accountToHall: paid places are not sold") end
 	-- B42 ids may come with a leading backslash ("\VehicleClaimWG").
 	local mods = getActivatedMods()
 	for i = 0, mods:size() - 1 do
@@ -332,8 +336,171 @@ table.insert(DelEcon.hallDeletedHooks, function(hallId)
 		log("Released " .. describe(uid, s.cars[uid]) .. ": organization deleted")
 		s.cars[uid] = nil
 	end
+	if s.feeHall == hallId then
+		-- Places stop being sold; the bought ones are not charged until the
+		-- admin picks another organization.
+		log("Fee organization " .. tostring(hallId) .. " deleted: paid places are not charged")
+		s.feeHall = nil
+		table.insert(gone, "fee")
+	end
 	if #gone > 0 then transmit() end
 end)
+
+-- ---------------------------------------------------------------------------
+-- Paid places. MaxCars personal cars are free; up to MaxSlots more places
+-- are bought one by one, SlotPrice each per game month, to the treasury of
+-- the organization the admin chose (feeHall). The first month is paid at
+-- once, then on every 1st of a game month. A place that cannot be paid goes
+-- into debt: no new claims, the debt is taken from the account as soon as it
+-- has the money, and a debt still there at the next billing takes the places
+-- away (the newest cars over the limit lose their claim). Decided with the
+-- user 2026-11-25.
+-- ---------------------------------------------------------------------------
+
+local function monthKey()
+	local gt = getGameTime()
+	return gt:getYear() * 12 + gt:getMonth()
+end
+
+local function onlinePlayer(username)
+	for _, player in ipairs(onlinePlayers()) do
+		if player:getUsername() == username then return player end
+	end
+	return nil
+end
+
+local function slotRecord(s, username)
+	if type(s.slots) ~= "table" then s.slots = {} end
+	local record = s.slots[username]
+	if type(record) ~= "table" then
+		record = { paid = 0, owed = 0 }
+		s.slots[username] = record
+	end
+	return record
+end
+
+local function dropEmpty(s, username)
+	local record = s.slots and s.slots[username]
+	if record and (record.paid or 0) <= 0 and (record.owed or 0) <= 0 then s.slots[username] = nil end
+end
+
+-- One place for one month, from the player's account to the fee
+-- organization. Free places (SlotPrice 0) always succeed.
+local function takeFee(s, username, price)
+	if price <= 0 then return true end
+	local hallId = M.feeHall(s)
+	if not hallId or not DelEcon.accountToHall then return false end
+	return DelEcon.accountToHall(username, hallId, price, "CarClaim") == true
+end
+
+-- More personal cars than places: the newest claims go first (imported ones
+-- have no time and count as the oldest).
+local function releaseOver(s, username)
+	local own = {}
+	for uid, entry in pairs(s.cars) do
+		if not entry.hall and entry.owner == username then table.insert(own, { uid = uid, at = entry.at or 0 }) end
+	end
+	table.sort(own, function(a, b)
+		if a.at ~= b.at then return a.at > b.at end
+		return a.uid > b.uid
+	end)
+	local over = #own - M.limitOf(s, username)
+	local released = 0
+	for i = 1, over do
+		local uid = own[i].uid
+		log("Released " .. describe(uid, s.cars[uid]) .. ": paid place lost")
+		s.cars[uid] = nil
+		released = released + 1
+	end
+	return released
+end
+
+-- One game month for one player: an old debt takes its places away, then
+-- every place left is charged.
+local function billPlayer(s, username, record, price, hasFee)
+	local player = onlinePlayer(username)
+	if (record.owed or 0) > 0 then
+		local lost = math.min(record.owed, record.paid or 0)
+		record.paid = (record.paid or 0) - lost
+		record.owed = 0
+		local released = releaseOver(s, username)
+		log(string.format("Slots: %s lost %d unpaid place(s), %d car(s) released", username, lost, released))
+		if player then notify(player, "IGUI_DelCarClaim_SlotsLost", lost, released) end
+	end
+	if (record.paid or 0) <= 0 or price <= 0 or not hasFee then return end
+	local paid, owed = 0, 0
+	for _ = 1, record.paid do
+		if takeFee(s, username, price) then paid = paid + 1 else owed = owed + 1 end
+	end
+	record.owed = owed
+	record.owedPrice = price
+	log(string.format("Slots: %s paid %d place(s) x %s, %d unpaid", username, paid, Currency.format(price), owed))
+	if player then
+		if owed > 0 then
+			notify(player, "IGUI_DelCarClaim_SlotDebt", Currency.format(owed * price))
+		else
+			notify(player, "IGUI_DelCarClaim_SlotCharged", Currency.format(paid * price))
+		end
+	end
+end
+
+local function billAll(s, months)
+	if type(s.slots) ~= "table" then return end
+	local price = M.slotPrice()
+	local hasFee = price <= 0 or (M.feeHall(s) ~= nil and DelEcon.accountToHall ~= nil)
+	if not hasFee then
+		log("Billing: no fee organization (or Economy without accountToHall) - paid places not charged")
+	end
+	local names = {}
+	for username in pairs(s.slots) do table.insert(names, username) end
+	table.sort(names)
+	for _ = 1, months do
+		for _, username in ipairs(names) do
+			local record = s.slots[username]
+			if record then
+				billPlayer(s, username, record, price, hasFee)
+				dropEmpty(s, username)
+			end
+		end
+	end
+end
+
+-- A debt is taken as soon as the account has the money, place by place.
+local function collectDebts(s)
+	local changed = false
+	for username, record in pairs(s.slots or {}) do
+		local price = record.owedPrice or 0
+		local paid = 0
+		while (record.owed or 0) > 0 and takeFee(s, username, price) do
+			record.owed = record.owed - 1
+			paid = paid + 1
+		end
+		if paid > 0 then
+			changed = true
+			log(string.format("Slots: %s paid the debt for %d place(s), %d still owed", username, paid, record.owed))
+			local player = onlinePlayer(username)
+			if player then notify(player, "IGUI_DelCarClaim_SlotDebtPaid", Currency.format(paid * price)) end
+		end
+	end
+	return changed
+end
+
+local function slotsHour()
+	local s = state()
+	local changed = collectDebts(s)
+	local current = monthKey()
+	if s.lastMonth == nil then
+		s.lastMonth = current
+	elseif current > s.lastMonth then
+		-- One month normally; more only if the admin moved the clock.
+		local months = math.min(current - s.lastMonth, 12)
+		s.lastMonth = current
+		billAll(s, months)
+		changed = true
+	end
+	if changed then transmit() end
+end
+Events.EveryHours.Add(slotsHour)
 
 -- ---------------------------------------------------------------------------
 -- Commands
@@ -383,7 +550,11 @@ function Commands.claim(player, args)
 			return
 		end
 	else
-		local limit = M.maxCars()
+		if M.inDebt(s, username) then
+			notify(player, "IGUI_DelCarClaim_SlotDebtNoClaim", Currency.format(M.debtOf(s, username)))
+			return
+		end
+		local limit = M.limitOf(s, username)
 		if M.countOwner(s, username) >= limit then
 			notify(player, "IGUI_DelCarClaim_Limit", limit)
 			return
@@ -397,7 +568,7 @@ function Commands.claim(player, args)
 		vehicle:getModData()[M.ID_KEY] = uid
 		vehicle:transmitModData()
 	end
-	local entry = { by = username, allowed = {} }
+	local entry = { by = username, allowed = {}, at = now() }
 	if hallId then entry.hall = hallId else entry.owner = username end
 	remember(entry, vehicle)
 	s.cars[uid] = entry
@@ -453,6 +624,66 @@ function Commands.deny(player, args)
 	log(string.format("Deny: %s loses %s, by %s", name, describe(uid, entry), player:getUsername()))
 	transmit()
 	notify(player, "IGUI_DelCarClaim_Denied", name)
+end
+
+-- A paid place: the first month at once.
+function Commands.buySlot(player, args)
+	local s = state()
+	local username = player:getUsername()
+	if not M.slotsOnSale(s) then
+		notify(player, "IGUI_DelCarClaim_SlotsOff")
+		return
+	end
+	if M.inDebt(s, username) then
+		notify(player, "IGUI_DelCarClaim_SlotDebtNoClaim", Currency.format(M.debtOf(s, username)))
+		return
+	end
+	local max = M.maxSlots()
+	if (M.slotsOf(s, username).paid or 0) >= max then
+		notify(player, "IGUI_DelCarClaim_SlotMax", max)
+		return
+	end
+	local price = M.slotPrice()
+	if not takeFee(s, username, price) then
+		notify(player, "IGUI_DelCarClaim_SlotNoMoney", Currency.format(price))
+		return
+	end
+	local record = slotRecord(s, username)
+	record.paid = (record.paid or 0) + 1
+	log(string.format("Slots: %s bought a place for %s, now %d", username, Currency.format(price), record.paid))
+	transmit()
+	notify(player, "IGUI_DelCarClaim_SlotBought", M.limitOf(s, username))
+end
+
+-- Give a place back (no refund). An unpaid place goes first, its debt with
+-- it. Only a place no car stands on.
+function Commands.dropSlot(player, args)
+	local s = state()
+	local username = player:getUsername()
+	if (M.slotsOf(s, username).paid or 0) <= 0 then return end
+	if M.countOwner(s, username) > M.limitOf(s, username) - 1 then
+		notify(player, "IGUI_DelCarClaim_SlotInUse")
+		return
+	end
+	local record = slotRecord(s, username)
+	record.paid = record.paid - 1
+	if (record.owed or 0) > 0 then record.owed = record.owed - 1 end
+	log(string.format("Slots: %s gave a place back, now %d", username, record.paid))
+	dropEmpty(s, username)
+	transmit()
+	notify(player, "IGUI_DelCarClaim_SlotDropped", M.limitOf(s, username))
+end
+
+-- Admin: the organization places are paid to (args.hall; none stops the
+-- sale).
+function Commands.setFeeHall(player, args)
+	if not M.isAdmin(player) then return end
+	local s = state()
+	local hallId = args.hall ~= nil and tostring(args.hall) or nil
+	if hallId and not DelEcon.getHall(DelEcon.getState(), hallId) then return end
+	s.feeHall = hallId
+	log(string.format("Fee organization: %s by %s", tostring(hallId), player:getUsername()))
+	transmit()
 end
 
 -- Admin list: days since each owner (or the most recent member of an

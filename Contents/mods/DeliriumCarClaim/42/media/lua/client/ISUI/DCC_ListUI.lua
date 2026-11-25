@@ -26,7 +26,9 @@ local WIDTH = 760
 -- Two lines under the list describe the selected car in full: the columns
 -- cut long names.
 local DETAIL_LINES = 2
-local HEIGHT = 420 + ROW_HGT * DETAIL_LINES
+-- Summary, timer and (own cars) paid places.
+local FOOTER_LINES = 3
+local HEIGHT = 420 + ROW_HGT * (DETAIL_LINES + FOOTER_LINES - 2)
 
 local COL = { car = 0, owner = 300, where = 470, access = 570, offline = 650 }
 
@@ -108,7 +110,7 @@ end
 function DelCarClaimListUI:createChildren()
 	ISCollapsableWindow.createChildren(self)
 	local top = self:titleBarHeight() + PAD + ROW_HGT
-	local bottom = self.height - PAD - ROW_HGT * 2 - BUTTON_HGT - PAD - ROW_HGT * DETAIL_LINES
+	local bottom = self.height - PAD - ROW_HGT * FOOTER_LINES - BUTTON_HGT - PAD - ROW_HGT * DETAIL_LINES
 	self.list = ISScrollingListBox:new(PAD, top, self.width - PAD * 2, bottom - top)
 	self.list:initialise()
 	self.list:instantiate()
@@ -129,6 +131,15 @@ function DelCarClaimListUI:createChildren()
 		button:setX(x)
 		button:setY(y)
 		x = x + button.width + PAD
+	end
+	-- Right side of the same row: paid places (own cars), the organization
+	-- they are paid to (admin list). Titles and places are set in render.
+	self.buySlotBtn = self:addButton("", DelCarClaimListUI.onBuySlot)
+	self.dropSlotBtn = self:addButton(getText("IGUI_DelCarClaim_DropSlot"), DelCarClaimListUI.onDropSlot)
+	self.feeHallBtn = self:addButton("", DelCarClaimListUI.onFeeHall)
+	for _, button in ipairs({ self.buySlotBtn, self.dropSlotBtn, self.feeHallBtn }) do
+		button:setY(y)
+		button:setVisible(false)
 	end
 	self:refresh()
 end
@@ -187,7 +198,8 @@ end
 function DelCarClaimListUI:footer()
 	local days = M.inactivityDays()
 	if self.mode == "mine" then
-		local summary = getText("IGUI_DelCarClaim_MineSummary", self.count or 0, M.maxCars())
+		local state = M.getState()
+		local summary = getText("IGUI_DelCarClaim_MineSummary", self.count or 0, M.limitOf(state, self.player:getUsername()))
 		if days > 0 then return summary, getText("IGUI_DelCarClaim_TimerMine", days) end
 		return summary, getText("IGUI_DelCarClaim_TimerOff")
 	elseif self.mode == "hall" then
@@ -196,6 +208,64 @@ function DelCarClaimListUI:footer()
 		return summary, getText("IGUI_DelCarClaim_TimerOff")
 	end
 	return getText("IGUI_DelCarClaim_AllSummary", self.count or 0), getText("IGUI_DelCarClaim_OfflineHint")
+end
+
+-- Own cars: the paid places line (text, is a debt) or nil when there is
+-- nothing to say.
+function DelCarClaimListUI:slotsLine()
+	if self.mode ~= "mine" then return nil end
+	local state = M.getState()
+	local username = self.player:getUsername()
+	if M.inDebt(state, username) then
+		return getText("IGUI_DelCarClaim_SlotsDebtLine", Currency.format(M.debtOf(state, username))), true
+	end
+	local paid = M.slotsOf(state, username).paid or 0
+	if paid <= 0 and not M.slotsOnSale(state) then return nil end
+	return getText("IGUI_DelCarClaim_SlotsLine", M.maxCars(), paid, Currency.format(paid * M.slotPrice())), false
+end
+
+local function setTitle(button, title)
+	if button.title == title then return end
+	button:setTitle(title)
+	button:setWidth(getTextManager():MeasureStringX(UIFont.Small, title) + 20)
+end
+
+-- Right-aligned buttons of the bottom row.
+function DelCarClaimListUI:placeRight(buttons)
+	local x = self.width - PAD
+	for i = #buttons, 1, -1 do
+		local button = buttons[i]
+		x = x - button.width
+		button:setX(x)
+		x = x - PAD
+	end
+end
+
+function DelCarClaimListUI:updateRightButtons()
+	local state = M.getState()
+	local username = self.player:getUsername()
+	local right = {}
+	local buy, drop, fee = false, false, false
+	if self.mode == "mine" and state then
+		local record = M.slotsOf(state, username)
+		buy = M.slotsOnSale(state) and not M.inDebt(state, username) and (record.paid or 0) < M.maxSlots()
+		drop = (record.paid or 0) > 0
+		if buy then
+			setTitle(self.buySlotBtn, getText("IGUI_DelCarClaim_BuySlot", Currency.format(M.slotPrice())))
+			table.insert(right, self.buySlotBtn)
+		end
+		if drop then table.insert(right, self.dropSlotBtn) end
+	elseif self.mode == "all" and state then
+		fee = true
+		local _, hall = M.feeHall(state)
+		local name = hall and DelEcon.hallName(hall) or getText("IGUI_DelCarClaim_FeeHallNone")
+		setTitle(self.feeHallBtn, getText("IGUI_DelCarClaim_FeeHall", name))
+		table.insert(right, self.feeHallBtn)
+	end
+	self.buySlotBtn:setVisible(buy)
+	self.dropSlotBtn:setVisible(drop)
+	self.feeHallBtn:setVisible(fee)
+	self:placeRight(right)
 end
 
 function DelCarClaimListUI:render()
@@ -226,10 +296,44 @@ function DelCarClaimListUI:render()
 
 	self:drawDetails(entry)
 
+	self:updateRightButtons()
+
 	local summary, hint = self:footer()
-	local fy = self.height - PAD - ROW_HGT * 2 + (ROW_HGT - FONT_HGT_SMALL) / 2
+	local fy = self.height - PAD - ROW_HGT * FOOTER_LINES + (ROW_HGT - FONT_HGT_SMALL) / 2
 	self:drawText(summary, PAD, fy, 1, 1, 1, 1, UIFont.Small)
 	self:drawText(hint, PAD, fy + ROW_HGT, 0.6, 0.6, 0.6, 1, UIFont.Small)
+	local slots, debt = self:slotsLine()
+	if slots then
+		if debt then
+			self:drawText(slots, PAD, fy + ROW_HGT * 2, 1, 0.45, 0.45, 1, UIFont.Small)
+		else
+			self:drawText(slots, PAD, fy + ROW_HGT * 2, 0.8, 0.8, 0.8, 1, UIFont.Small)
+		end
+	end
+end
+
+function DelCarClaimListUI:onBuySlot()
+	M.confirmCommand(self.player, getText("IGUI_DelCarClaim_SlotBuyConfirm", Currency.format(M.slotPrice())), "buySlot")
+end
+
+function DelCarClaimListUI:onDropSlot()
+	M.confirmCommand(self.player, getText("IGUI_DelCarClaim_SlotDropConfirm"), "dropSlot")
+end
+
+local function onFeeHallPicked(player, hallId)
+	M.send("setFeeHall", { hall = hallId })
+end
+
+-- Admin: every organization, and "nobody" to stop selling places.
+function DelCarClaimListUI:onFeeHall()
+	local button = self.feeHallBtn
+	local context = ISContextMenu.get(self.player:getPlayerNum(), button:getAbsoluteX(),
+		button:getAbsoluteY() + button:getHeight())
+	local econ = DelEcon.getState()
+	for _, id in ipairs(DelEcon.hallIds(econ)) do
+		context:addOption(DelEcon.hallName(econ.halls[id]), self.player, onFeeHallPicked, id)
+	end
+	context:addOption(getText("IGUI_DelCarClaim_FeeHallNone"), self.player, onFeeHallPicked, nil)
 end
 
 -- The selected car in full under the list: name with its script name (tells

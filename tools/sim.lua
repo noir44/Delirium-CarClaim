@@ -65,6 +65,8 @@ local function car(id, script, x, y, modData)
 	return v
 end
 function getVehicleById(id) return vehicles[id] end
+local gameMonth = 0
+function getGameTime() return { getYear = function() return 1993 end, getMonth = function() return gameMonth end } end
 function getCell() return { getVehicles = function() return list(loaded) end } end
 require "DS_Shared"
 
@@ -79,6 +81,16 @@ md.VehicleClaimWG_List = { old = { ["WG-1-1"] = { x = 5, y = 5, z = 0, name = "C
 md.VehicleClaimWG_PendingUnclaims = { ["WG-4-4"] = true }
 
 dofile(ROOT .. "server/DCC_Server.lua")
+-- What Delirium Economy is asked to provide (server): account -> treasury,
+-- all or nothing.
+function DelEcon.accountToHall(username, hallId, amount, note)
+	local account = md.DelShops_Balance and md.DelShops_Balance[username]
+	local hall = md.DelEcon_State.halls[hallId]
+	if not account or not hall or not amount or amount <= 0 or (account.coin or 0) < amount then return false end
+	account.coin = account.coin - amount
+	hall.treasury = (hall.treasury or 0) + amount
+	return true
+end
 for _, f in ipairs(handlers.OnInitGlobalModData) do f() end
 
 local function cmd(p, c, a) for _, f in ipairs(handlers.OnClientCommand) do f("DelCarClaim", c, p, a or {}) end end
@@ -242,6 +254,72 @@ cmd(ann, "claim", { vehicle = 1 })
 online = {}
 days(400) hour()
 check(S.cars[uid1] ~= nil, "InactivityDays = 0: claims never end")
+
+-- ---------------------------------------------------------------------------
+-- Paid places
+-- ---------------------------------------------------------------------------
+
+SandboxVars.DelCarClaim.InactivityDays = 14
+SandboxVars.DelCarClaim.MaxSlots = 2
+SandboxVars.DelCarClaim.SlotPrice = 10
+md.DelEcon_State.halls["2"] = { name = "Traffic", mayor = "boss", treasury = 0, price = 0.1, staff = {} }
+md.DelShops_Balance = { ann = { coin = 25, specialCoin = 0 } }
+local acc, traffic = md.DelShops_Balance.ann, md.DelEcon_State.halls["2"]
+online = { ann }
+check(S.feeApi == true, "server tells clients Economy can take the fee")
+cmd(ann, "buySlot")
+check(lastNote() == "IGUI_DelCarClaim_SlotsOff" and M.limitOf(S, "ann") == 2, "no fee organization: places not sold")
+cmd(ann, "setFeeHall", { hall = "2" })
+check(S.feeHall == nil, "only an admin picks the fee organization")
+cmd(adm, "setFeeHall", { hall = "2" })
+cmd(ann, "buySlot")
+check(M.limitOf(S, "ann") == 3 and acc.coin == 15 and traffic.treasury == 10, "place bought: first month paid to the treasury")
+cmd(ann, "buySlot")
+cmd(ann, "buySlot")
+check(lastNote() == "IGUI_DelCarClaim_SlotMax" and M.limitOf(S, "ann") == 4 and acc.coin == 5, "no more than MaxSlots places")
+for _, id in ipairs({ 2, 3, 4 }) do
+	days(0.01)
+	cmd(ann, "claim", { vehicle = id })
+end
+check(M.countOwner(S, "ann") == 4, "four cars on 2 free + 2 paid places")
+local newest = c4.md.DCC_ID
+
+gameMonth = 1
+hour()
+check(S.slots.ann.owed == 2 and M.inDebt(S, "ann") and acc.coin == 5 and traffic.treasury == 20,
+	"month: not enough money - both places owed, nothing taken")
+car(6, "Van", 1, 1)
+cmd(ann, "claim", { vehicle = 6 })
+check(lastNote() == "IGUI_DelCarClaim_SlotDebtNoClaim" and M.countOwner(S, "ann") == 4, "debt: no new claims")
+acc.coin = 12
+hour()
+check(S.slots.ann.owed == 1 and acc.coin == 2 and traffic.treasury == 30, "debt taken place by place when money comes")
+hour()
+check(S.slots.ann.owed == 1 and acc.coin == 2, "no money: nothing more taken")
+
+gameMonth = 2
+hour()
+check(S.slots.ann.paid == 1 and M.limitOf(S, "ann") == 3, "still unpaid at the next month: that place is lost")
+check(M.countOwner(S, "ann") == 3 and S.cars[newest] == nil, "the newest car over the limit released")
+check(S.slots.ann.owed == 1 and S.cars[uid1] ~= nil, "the place left is charged again (debt), the oldest car kept")
+
+cmd(ann, "dropSlot")
+check(lastNote() == "IGUI_DelCarClaim_SlotInUse" and S.slots.ann.paid == 1, "cannot give back a place a car stands on")
+cmd(ann, "release", { uid = c3.md.DCC_ID })
+cmd(ann, "dropSlot")
+check(S.slots.ann == nil and M.limitOf(S, "ann") == 2 and not M.inDebt(S, "ann"), "place given back with its debt")
+
+acc.coin = 100
+cmd(ann, "buySlot")
+gameMonth = 3
+hour()
+check(acc.coin == 80 and S.slots.ann.owed == 0 and traffic.treasury == 50, "month with money: charged, no debt")
+md.DelEcon_State.halls["2"] = nil
+for _, hook in ipairs(DelEcon.hallDeletedHooks) do hook("2") end
+check(S.feeHall == nil and S.slots.ann.paid == 1, "fee organization deleted: sale stops, bought places stay")
+gameMonth = 4
+hour()
+check(acc.coin == 80 and S.slots.ann.owed == 0, "no fee organization: places not charged")
 
 os.time = realTime
 print(fails == 0 and "ALL OK" or (fails .. " FAILED"))
